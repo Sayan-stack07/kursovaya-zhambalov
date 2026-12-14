@@ -410,7 +410,7 @@ def chapter_two(builder: Builder):
     builder.figure(
         "fig2_3_flow.png",
         "Рисунок 2.3 — Схема алгоритма ветвей и границ",
-        width=Cm(11.0),
+        width=Cm(13.5),
     )
     builder.p(
         "Отдельное внимание уделено предотвращению частных циклов. Если "

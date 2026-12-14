@@ -48,7 +48,7 @@ def box(ax, x, y, w, h, text, fc="#ffffff", ec=EDGE, size=11, bold=False, lw=1.2
 def terminator(ax, x, y, w, h, text, size=11):
     patch = FancyBboxPatch(
         (x, y), w, h,
-        boxstyle="round,pad=0.004,rounding_size=0.045",
+        boxstyle="round,pad=0.004,rounding_size=0.016",
         linewidth=1.2, edgecolor=EDGE, facecolor="#eef3f9", zorder=2,
     )
     ax.add_patch(patch)
@@ -188,57 +188,135 @@ def er_diagram():
     save(fig, "fig2_2_er.png")
 
 
-def flowchart():
-    fig, ax = canvas(6.3, 6.0)
-    x, w = 0.20, 0.42
-    cx = x + w / 2
-    h = 0.078
-    rows = [
-        (0.955, "Начало", "term"),
-        (0.842, "Ввод матрицы, редукция строк\nи столбцов, нижняя оценка d", "proc"),
-        (0.729, "Очередь пуста?", "dec"),
-        (0.616, "Извлечь ветвь\nс минимальной оценкой", "proc"),
-        (0.503, "d ≥ L?", "dec"),
-        (0.390, "Выбрать нулевой элемент\nс максимальным штрафом", "proc"),
-        (0.277, "Ветвление: включить\nи исключить ребро", "proc"),
-        (0.164, "Получен полный\nмаршрут?", "dec"),
+def decision(ax, cx, cy, w, h, text, size=9.5):
+    points = [
+        (cx, cy + h / 2), (cx + w / 2, cy),
+        (cx, cy - h / 2), (cx - w / 2, cy),
     ]
-    for y, text, kind in rows:
-        if kind == "term":
-            terminator(ax, x, y - h / 2, w, h, text, size=10)
-        elif kind == "dec":
-            box(ax, x, y - h / 2, w, h, text, fc="#f4f7fb", size=10)
-        else:
-            box(ax, x, y - h / 2, w, h, text, size=10)
-
-    for first, second in zip(rows, rows[1:]):
-        path(ax, [(cx, first[0] - h / 2), (cx, second[0] + h / 2)])
-
-    terminator(ax, 0.70, 0.729 - h / 2, 0.24, h, "Вывод маршрута", size=9)
-    path(ax, [(cx + w / 2, 0.729), (0.70, 0.729)], "да", (0.655, 0.751))
-
-    box(ax, 0.70, 0.503 - h / 2, 0.24, h, "Отсечь ветвь", fc="#fbeceb", size=9)
-    path(ax, [(cx + w / 2, 0.503), (0.70, 0.503)], "да", (0.655, 0.525))
-
-    box(ax, 0.70, 0.164 - h / 2, 0.24, h, "Обновить рекорд L", fc="#eaf3ea", size=9)
-    path(ax, [(cx + w / 2, 0.164), (0.70, 0.164)], "да", (0.655, 0.186))
-    ax.text(0.445, 0.103, "нет", fontsize=9, fontproperties=FONT,
-            ha="center", va="center", color="#333333",
-            bbox={"facecolor": "white", "edgecolor": "none", "pad": 1.0})
+    ax.add_patch(Polygon(
+        points, closed=True, linewidth=1.2, edgecolor=EDGE,
+        facecolor="#f4f7fb", zorder=2,
+    ))
+    ax.text(
+        cx, cy, text, ha="center", va="center", fontsize=size,
+        fontproperties=FONT, color="#111111", zorder=3, linespacing=1.3,
+    )
 
 
-    ax.plot([cx, cx], [0.125, 0.055], color="#44546a", linewidth=1.1, zorder=1)
-    ax.plot([0.82, 0.82], [0.125, 0.055], color="#44546a", linewidth=1.1, zorder=1)
-    ax.plot([0.94, 0.955], [0.503, 0.503], color="#44546a", linewidth=1.1, zorder=1)
-    ax.plot([0.955, 0.955], [0.503, 0.055], color="#44546a", linewidth=1.1, zorder=1)
-    ax.plot([0.955, 0.065], [0.055, 0.055], color="#44546a", linewidth=1.1, zorder=1)
-    ax.plot([0.065, 0.065], [0.055, 0.729], color="#44546a", linewidth=1.1, zorder=1)
-    head(ax, (0.065, 0.729), (x, 0.729))
-    ax.text(0.078, 0.392, "следующая ветвь", fontsize=8.5, fontproperties=FONT,
-            rotation=90, ha="center", va="center", color="#333333",
-            bbox={"facecolor": "white", "edgecolor": "none", "pad": 1.2})
+def io_box(ax, cx, cy, w, h, text, size=9.5):
+    skew = 0.035
+    points = [
+        (cx - w / 2 + skew, cy + h / 2), (cx + w / 2, cy + h / 2),
+        (cx + w / 2 - skew, cy - h / 2), (cx - w / 2, cy - h / 2),
+    ]
+    ax.add_patch(Polygon(
+        points, closed=True, linewidth=1.2, edgecolor=EDGE,
+        facecolor="#ffffff", zorder=2,
+    ))
+    ax.text(
+        cx, cy, text, ha="center", va="center", fontsize=size,
+        fontproperties=FONT, color="#111111", zorder=3, linespacing=1.3,
+    )
+
+
+def connector(ax, cx, cy, label="1", r=0.016):
+    ax.add_patch(Circle(
+        (cx, cy), r, facecolor="#ffffff", edgecolor=EDGE,
+        linewidth=1.1, zorder=4,
+    ))
+    ax.text(
+        cx, cy, label, ha="center", va="center", fontsize=8.5,
+        fontproperties=FONT, color="#111111", zorder=5,
+    )
+
+
+def process(ax, cx, cy, w, h, text, fc="#ffffff", size=9.5):
+    points = [
+        (cx - w / 2, cy + h / 2), (cx + w / 2, cy + h / 2),
+        (cx + w / 2, cy - h / 2), (cx - w / 2, cy - h / 2),
+    ]
+    ax.add_patch(Polygon(
+        points, closed=True, linewidth=1.2, edgecolor=EDGE,
+        facecolor=fc, zorder=2,
+    ))
+    ax.text(
+        cx, cy, text, ha="center", va="center", fontsize=size,
+        fontproperties=FONT, color="#111111", zorder=3, linespacing=1.3,
+    )
+
+
+def flowchart():
+    fig, ax = canvas(6.3, 7.2)
+    cx, w = 0.45, 0.38
+    scx, sw = 0.82, 0.30
+
+    terminator(ax, cx - w / 2, 0.955 - 0.026, w, 0.052, "Начало", size=10)
+    io_box(ax, cx, 0.885, w, 0.058,
+           "Ввод и проверка матрицы\nрасстояний (2…12 вершин)")
+    process(ax, cx, 0.805, w, 0.052,
+            "Приведение матрицы,\nнижняя оценка d0")
+    process(ax, cx, 0.740, w, 0.046,
+            "L := ∞;  R := []")
+    process(ax, cx, 0.675, w, 0.046,
+            "Корневая ветвь\nв очереди")
+
+    connector(ax, cx, 0.630)
+    decision(ax, cx, 0.560, w, 0.090, "Очередь пуста?")
+    process(ax, cx, 0.480, w, 0.052,
+            "Извлечь ветвь\nс минимальной оценкой d")
+    decision(ax, cx, 0.395, w, 0.090, "d ≥ L?")
+    decision(ax, cx, 0.295, w, 0.090, "Получен полный\nмаршрут?")
+    process(ax, cx, 0.200, w, 0.052,
+            "Выбрать нулевой элемент\nс максимальным штрафом")
+    process(ax, cx, 0.130, w, 0.058,
+            "Ветвление: включить\nи исключить ребро,\nоценить потомков")
+    process(ax, cx, 0.065, w, 0.052,
+            "Поместить перспективных\nпотомков в очередь")
+    connector(ax, cx, 0.018)
+
+    process(ax, scx, 0.395, sw, 0.052,
+            "Отсечь ветвь", fc="#fbeceb", size=9)
+    connector(ax, scx, 0.340)
+    process(ax, scx, 0.295, sw, 0.052,
+            "L := d;  R := маршрут", fc="#eaf3ea", size=9)
+    connector(ax, scx, 0.240)
+
+    io_box(ax, 0.13, 0.505, 0.22, 0.058, "Вывод маршрута R\nи длины L", size=9)
+    terminator(ax, 0.03, 0.390, 0.20, 0.050, "Конец", size=10)
+
+    path(ax, [(cx, 0.929), (cx, 0.914)])
+    path(ax, [(cx, 0.856), (cx, 0.831)])
+    path(ax, [(cx, 0.779), (cx, 0.763)])
+    path(ax, [(cx, 0.717), (cx, 0.698)])
+    path(ax, [(cx, 0.652), (cx, 0.646)])
+    path(ax, [(cx, 0.614), (cx, 0.605)])
+    path(ax, [(cx, 0.515), (cx, 0.506)])
+    path(ax, [(cx, 0.454), (cx, 0.440)])
+    path(ax, [(cx, 0.350), (cx, 0.340)])
+    path(ax, [(cx, 0.250), (cx, 0.226)])
+    path(ax, [(cx, 0.174), (cx, 0.159)])
+    path(ax, [(cx, 0.101), (cx, 0.086)])
+    path(ax, [(cx, 0.039), (cx, 0.034)])
+
+    path(ax, [(cx + w / 2, 0.395), (scx - sw / 2, 0.395)],
+         "да", (0.645, 0.417))
+    path(ax, [(scx, 0.369), (scx, 0.356)])
+    path(ax, [(cx + w / 2, 0.295), (scx - sw / 2, 0.295)],
+         "да", (0.645, 0.317))
+    path(ax, [(scx, 0.269), (scx, 0.256)])
+
+    path(ax, [(cx - w / 2, 0.560), (0.13, 0.560), (0.13, 0.534)],
+         "да", (0.225, 0.578))
+    path(ax, [(0.13, 0.476), (0.13, 0.440)])
+
+    ax.text(0.485, 0.512, "нет", fontsize=9, fontproperties=FONT,
+            ha="left", va="center", color="#333333")
+    ax.text(0.485, 0.360, "нет", fontsize=9, fontproperties=FONT,
+            ha="left", va="center", color="#333333")
+    ax.text(0.485, 0.260, "нет", fontsize=9, fontproperties=FONT,
+            ha="left", va="center", color="#333333")
+
     save(fig, "fig2_3_flow.png")
-
 
 def route_figure():
     import sys

@@ -161,7 +161,7 @@ def technical_assignment(builder: Builder):
     )
     for _ in range(2):
         builder.p("")
-    _center(builder, "Томск 2026")
+    _center(builder, "Томск 2027")
 
     def h1(text):
         builder.h1(text, toc=False, page_break=True)

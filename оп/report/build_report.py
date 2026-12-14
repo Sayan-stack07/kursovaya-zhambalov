@@ -60,7 +60,7 @@ TOC_ENTRIES = [
 
 SOURCES = 16
 TABLES = 17
-FIGURES = 15
+FIGURES = 20
 
 
 def clear_body(doc: Document):
