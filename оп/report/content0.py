@@ -105,7 +105,7 @@ def assignment(builder: Builder):
         "функциональности и конкурентного доступа."
     )
     builder.p(
-        "Требования к используемым технологиям: Python, Visual Studio Code, FastAPI, "
+        "Требования к используемым технологиям: Python, Visual Studio, FastAPI, "
         "uvicorn, SQLite, pytest, httpx, matplotlib."
     )
 

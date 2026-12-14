@@ -192,7 +192,7 @@ def chapter_three(builder: Builder):
     )
     builder.figure(
         "fig3_3_register.png",
-        "Рисунок 3.3 — Обработчик регистрации (Visual Studio Code)",
+        "Рисунок 3.3 — Обработчик регистрации (Visual Studio)",
         width=Cm(16.0),
     )
     builder.p(
@@ -204,7 +204,7 @@ def chapter_three(builder: Builder):
     )
     builder.figure(
         "fig3_4_login.png",
-        "Рисунок 3.4 — Обработчик авторизации (Visual Studio Code)",
+        "Рисунок 3.4 — Обработчик авторизации (Visual Studio)",
         width=Cm(16.0),
     )
     builder.p(
@@ -233,7 +233,7 @@ def chapter_three(builder: Builder):
     )
     builder.figure(
         "fig3_5_vertices.png",
-        "Рисунок 3.6 — Обработчик создания вершины (Visual Studio Code)",
+        "Рисунок 3.6 — Обработчик создания вершины (Visual Studio)",
         width=Cm(16.0),
     )
     builder.p(
@@ -261,7 +261,7 @@ def chapter_three(builder: Builder):
     )
     builder.figure(
         "fig3_6_distances.png",
-        "Рисунок 3.8 — Обработчик заполнения матрицы расстояний (Visual Studio Code)",
+        "Рисунок 3.8 — Обработчик заполнения матрицы расстояний (Visual Studio)",
         width=Cm(16.0),
     )
     builder.p(
@@ -288,7 +288,7 @@ def chapter_three(builder: Builder):
     )
     builder.figure(
         "fig3_7_solution.png",
-        "Рисунок 3.10 — Обработчик решения задачи (Visual Studio Code)",
+        "Рисунок 3.10 — Обработчик решения задачи (Visual Studio)",
         width=Cm(16.0),
     )
     builder.p(
@@ -301,7 +301,7 @@ def chapter_three(builder: Builder):
     )
     builder.figure(
         "fig3_8_report.png",
-        "Рисунок 3.11 — Обработчик формирования отчёта (Visual Studio Code)",
+        "Рисунок 3.11 — Обработчик формирования отчёта (Visual Studio)",
         width=Cm(16.0),
     )
     builder.p(
@@ -329,7 +329,7 @@ def chapter_three(builder: Builder):
     )
     builder.figure(
         "fig3_9_history.png",
-        "Рисунок 3.13 — Обработчик истории действий (Visual Studio Code)",
+        "Рисунок 3.13 — Обработчик истории действий (Visual Studio)",
         width=Cm(16.0),
     )
     builder.p(
