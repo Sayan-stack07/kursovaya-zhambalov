@@ -159,7 +159,7 @@ def architecture():
 def er_diagram():
     fig, ax = canvas(6.3, 3.3)
     box(ax, 0.02, 0.60, 0.28, 0.32,
-        "users\n\nPK  id\n      username  UNIQUE\n      password_hash\n      session_token\n      created_at",
+        "users\n\nPK  id\n      username  UNIQUE\n      password_hash\n      api_key\n      created_at",
         size=8.6)
     box(ax, 0.36, 0.60, 0.28, 0.32,
         "vertices\n\nPK  id\nFK  owner_id\n      name, x, y\n      version\n      created_at, updated_at",

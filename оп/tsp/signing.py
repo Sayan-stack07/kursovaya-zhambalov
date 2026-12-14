@@ -1,15 +1,12 @@
 import hashlib
-import hmac
-
-SIGNED_BODY_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+import json
 
 
-def request_signature(
-    method: str, path: str, query: bytes, body: bytes, token: str
-) -> bytes:
-
-    prefix = f"{method}\n{path}\n".encode("utf-8")
-    digest = hashlib.sha256(prefix + query + b"\n")
-    if method in SIGNED_BODY_METHODS:
-        digest.update(body)
-    return hmac.new(token.encode("utf-8"), digest.digest(), hashlib.sha256).digest()
+def request_signature(method, path, query, body, timestamp, nonce, api_key):
+    if isinstance(query, bytes):
+        query = query.decode("ascii")
+    if isinstance(body, bytes):
+        body = body.decode("utf-8")
+    params = [method.upper(), path, query, body, timestamp, nonce]
+    line = json.dumps(params, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.md5((line + api_key).encode("utf-8")).hexdigest()

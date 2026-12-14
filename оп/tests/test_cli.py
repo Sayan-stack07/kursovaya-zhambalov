@@ -37,6 +37,7 @@ def test_cli_registers_builds_graph_and_solves(project, monkeypatch, capsys, tmp
         capsys,
         answers=[
             "2", "terminal",
+            "1", "terminal",
             "1", "2", "A", "", "",
             "2", "B", "", "",
             "2", "C", "", "",
@@ -48,17 +49,17 @@ def test_cli_registers_builds_graph_and_solves(project, monkeypatch, capsys, tmp
             "3", "да", "", "",
             "0",
         ],
-        passwords=["password123", "password123"],
+        passwords=["password123", "password123", "password123"],
     )
 
-    assert "Аккаунт terminal создан" in output
+    assert "Регистрация прошла успешно" in output
+    assert "Успешная авторизация" in output
     assert "Вершина #1 «A» добавлена." in output
     assert "Расстояние сохранено." in output
     assert "Оптимальный маршрут: A → B → C → A" in output
     assert "Длина маршрута: 21" in output
     assert "Отчёт сохранён" in output
     assert "Изображение сохранено" in output
-    assert "Вы вышли из аккаунта." in output
     assert "Работа завершена." in output
     assert (tmp_path / "report_1.md").read_text(encoding="utf-8").startswith(
         "# Отчёт о решении"
@@ -73,6 +74,7 @@ def test_cli_shows_matrix(project, monkeypatch, capsys):
         capsys,
         answers=[
             "2", "matrix",
+            "1", "matrix",
             "1", "2", "A", "", "",
             "2", "B", "", "",
             "0",
@@ -82,7 +84,7 @@ def test_cli_shows_matrix(project, monkeypatch, capsys):
             "0",
             "0",
         ],
-        passwords=["password123", "password123"],
+        passwords=["password123", "password123", "password123"],
     )
     assert "Заполнено пар: 2 из 2" in output
     assert "не задано: 0" in output
@@ -95,6 +97,7 @@ def test_cli_password_change_forces_new_login(project, monkeypatch, capsys):
         capsys,
         answers=[
             "2", "terminal",
+            "1", "terminal",
             "6",
             "1", "terminal",
             "1", "terminal",
@@ -102,14 +105,15 @@ def test_cli_password_change_forces_new_login(project, monkeypatch, capsys):
         ],
         passwords=[
             "password123", "password123",
+            "password123",
             "password123", "новыйПароль123", "новыйПароль123",
             "password123",
             "новыйПароль123",
         ],
     )
-    assert "Пароль изменён. Войдите заново с новым паролем." in output
-    assert "Неверное имя пользователя или пароль" in output
-    assert output.count("Вы вошли как terminal.") == 1
+    assert "Пароль изменён, авторизуйтесь заново" in output
+    assert "Неверный логин или пароль" in output
+    assert output.count("Успешная авторизация") == 2
     assert "новыйПароль123" not in output
 
 
@@ -130,7 +134,7 @@ def test_cli_reports_server_errors(project, monkeypatch, capsys):
         answers=["2", "terminal", "0"],
         passwords=["password123", "password123"],
     )
-    assert "Имя пользователя уже занято" in output
+    assert "Пользователь уже существует" in output
 
 
 def test_cli_returns_to_login_when_session_is_revoked(project, monkeypatch, capsys):
@@ -138,13 +142,13 @@ def test_cli_returns_to_login_when_session_is_revoked(project, monkeypatch, caps
         project,
         monkeypatch,
         capsys,
-        answers=["2", "terminal", "0"],
-        passwords=["password123", "password123"],
+        answers=["2", "terminal", "1", "terminal", "0"],
+        passwords=["password123", "password123", "password123"],
     )
 
     def replace_session():
         response = project.post(
-            "/api/v1/auth/login",
+            "/api/auth/login",
             json={"username": "terminal", "password": "password123"},
         )
         assert response.status_code == 200
@@ -154,7 +158,7 @@ def test_cli_returns_to_login_when_session_is_revoked(project, monkeypatch, caps
         project,
         monkeypatch,
         capsys,
-        answers=["1", "terminal", "2", "2", "1", "2", "5", replace_session, "0", "0"],
+        answers=["1", "terminal", "1", "1", replace_session, "", "0", "0"],
         passwords=["password123"],
     )
     assert "Сессия завершена. Войдите снова." in output

@@ -1,32 +1,38 @@
+import hashlib
 import re
 import sqlite3
+import time
+import uuid
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from tsp.app import create_app
-from tsp.signing import SIGNED_BODY_METHODS, request_signature
+from tsp.signing import request_signature
 
 
 class SessionAuth(httpx.Auth):
     requires_request_body = True
 
     def __init__(self, payload):
-        self.token = payload["token"]
-        self.user_id = payload.get("userId", payload.get("id"))
+        self.api_key = payload["api_key"]
 
     def auth_flow(self, request):
-        body = request.content if request.method in SIGNED_BODY_METHODS else b""
+        timestamp = str(int(time.time() * 1000))
+        nonce = str(uuid.uuid4())
         signature = request_signature(
             request.method,
             request.url.path,
             request.url.query,
-            body,
-            self.token,
+            request.content,
+            timestamp,
+            nonce,
+            self.api_key,
         )
-        request.headers["Authorization"] = signature.hex()
-        request.headers["X-User-Id"] = str(self.user_id)
+        request.headers["Authorization"] = f"Bearer {signature}"
+        request.headers["X-Timestamp"] = timestamp
+        request.headers["X-Nonce"] = nonce
         yield request
 
 
@@ -39,7 +45,7 @@ def project(tmp_path):
 
 def register(client, username="alice", password="password123"):
     response = client.post(
-        "/api/v1/auth/register", json={"username": username, "password": password}
+        "/api/auth/register", json={"username": username, "password": password}
     )
     assert response.status_code == 201, response.text
     return response.json()
@@ -47,7 +53,7 @@ def register(client, username="alice", password="password123"):
 
 def login(client, username="alice", password="password123"):
     response = client.post(
-        "/api/v1/auth/login", json={"username": username, "password": password}
+        "/api/auth/login", json={"username": username, "password": password}
     )
     assert response.status_code == 200, response.text
     payload = response.json()
@@ -87,43 +93,51 @@ def test_registration_login_and_password_storage(project):
     client, database = project
     payload = register(client)
     assert payload["id"] > 0
-    assert re.fullmatch(r"[0-9A-F]{64}", payload["token"])
+    assert payload["message"] == "Регистрация прошла успешно"
+    assert "token" not in payload
 
     with sqlite3.connect(database) as connection:
-        password_hash, token = connection.execute(
-            "SELECT password_hash, session_token FROM users WHERE id = ?",
+        password_hash, api_key = connection.execute(
+            "SELECT password_hash, api_key FROM users WHERE id = ?",
             (payload["id"],),
         ).fetchone()
-    assert password_hash.startswith("$argon2id$")
-    assert "password123" not in password_hash
-    assert token == payload["token"]
+    assert re.fullmatch(r"[0-9a-f]{64}", password_hash)
+    assert password_hash == hashlib.sha256(b"password123").hexdigest()
+    assert api_key is None
 
     duplicate = client.post(
-        "/api/v1/auth/register",
+        "/api/auth/register",
         json={"username": "alice", "password": "password123"},
     )
     assert duplicate.status_code == 409
-    for username in ("x", "имя", "с пробелом"):
-        assert client.post(
-            "/api/v1/auth/register",
-            json={"username": username, "password": "password123"},
-        ).status_code == 422
+    assert duplicate.json()["detail"] == "Пользователь уже существует"
     assert client.post(
-        "/api/v1/auth/register",
-        json={"username": "bob", "password": "short"},
-    ).status_code == 422
+        "/api/auth/register",
+        json={"username": "   ", "password": "password123"},
+    ).status_code == 400
+    assert client.post(
+        "/api/auth/register",
+        json={"username": "bob", "password": "abc"},
+    ).status_code == 400
 
     client.auth = None
     response = login(client)
-    assert response["userId"] == payload["id"]
-    assert re.fullmatch(r"[0-9A-F]{64}", response["token"])
+    assert response["message"] == "Успешная авторизация"
+    assert response["signature_algorithm"] == "MD5"
+    assert re.fullmatch(r"[0-9a-f]{64}", response["api_key"])
+
+    with sqlite3.connect(database) as connection:
+        api_key = connection.execute(
+            "SELECT api_key FROM users WHERE id = ?", (payload["id"],)
+        ).fetchone()[0]
+    assert api_key == response["api_key"]
 
     for username, password in (("alice", "wrong-password"), ("unknown", "password123")):
         rejected = client.post(
-            "/api/v1/auth/login", json={"username": username, "password": password}
+            "/api/auth/login", json={"username": username, "password": password}
         )
         assert rejected.status_code == 401
-        assert rejected.json()["detail"] == "Неверное имя пользователя или пароль"
+        assert rejected.json()["detail"] == "Неверный логин или пароль"
 
 
 def test_rate_limit_counts_attempts(tmp_path):
@@ -131,43 +145,48 @@ def test_rate_limit_counts_attempts(tmp_path):
     with TestClient(create_app(database, auth_limit=3, auth_window=60)) as client:
         for _ in range(3):
             assert client.post(
-                "/api/v1/auth/login",
+                "/api/auth/login",
                 json={"username": "alice", "password": "wrong-password"},
             ).status_code == 401
         blocked = client.post(
-            "/api/v1/auth/login",
+            "/api/auth/login",
             json={"username": "alice", "password": "wrong-password"},
         )
         assert blocked.status_code == 429
         assert int(blocked.headers["retry-after"]) >= 1
 
 
-def test_password_change_revokes_tokens(project):
+def test_password_change_revokes_key(project):
     client, _ = project
     register_and_login(client)
     assert client.patch(
-        "/api/v1/users/me/password",
-        json={"current_password": "wrong", "new_password": "newpassword123"},
+        "/api/auth/password",
+        json={"old_password": "wrong", "new_password": "newpassword123"},
     ).status_code == 400
     assert client.patch(
-        "/api/v1/users/me/password",
-        json={"current_password": "password123", "new_password": "short"},
-    ).status_code == 422
+        "/api/auth/password",
+        json={"old_password": "password123", "new_password": "abc"},
+    ).status_code == 400
     assert client.patch(
-        "/api/v1/users/me/password",
-        json={"current_password": "password123", "new_password": "новыйПароль123"},
-    ).status_code == 204
-
+        "/api/auth/password",
+        json={"old_password": "password123", "new_password": "password123"},
+    ).status_code == 400
+    changed = client.patch(
+        "/api/auth/password",
+        json={"old_password": "password123", "new_password": "новыйПароль123"},
+    )
+    assert changed.status_code == 200
+    assert changed.json()["message"] == "Пароль изменён, авторизуйтесь заново"
 
     assert client.get("/api/v1/vertices").status_code == 401
     assert client.post(
-        "/api/v1/auth/login",
+        "/api/auth/login",
         json={"username": "alice", "password": "password123"},
     ).status_code == 401
     login(client, password="новыйПароль123")
 
 
-def test_session_rotation_and_logout(project):
+def test_api_key_rotation(project):
     client, _ = project
     register_and_login(client)
     first = client.auth
@@ -178,45 +197,109 @@ def test_session_rotation_and_logout(project):
     client.auth = SessionAuth(second)
     assert client.get("/api/v1/vertices").status_code == 200
 
-    assert client.post("/api/v1/auth/logout").status_code == 204
-    assert client.get("/api/v1/vertices").status_code == 401
-    assert client.post("/api/v1/auth/logout").status_code == 401
+    assert client.post("/api/auth/logout").status_code == 404
 
 
 def test_signature_is_required_and_verified(project):
     client, _ = project
-    payload = register_and_login(client)
-    user_id = payload["userId"]
+    register_and_login(client)
     path = "/api/v1/vertices"
-    request = client.build_request("GET", path)
-    signed = next(client.auth.auth_flow(request))
+    signed = next(client.auth.auth_flow(client.build_request("GET", path)))
+    signature = signed.headers["Authorization"]
+    timestamp = signed.headers["X-Timestamp"]
+    nonce = signed.headers["X-Nonce"]
 
-    for headers in (
-        {},
-        {"Authorization": signed.headers["Authorization"]},
-        {"X-User-Id": str(user_id)},
-        {"X-User-Id": str(user_id), "Authorization": "not-hex"},
-        {"X-User-Id": str(user_id), "Authorization": "0" * 64},
-        {"X-User-Id": "9999999999999999999", "Authorization": signed.headers["Authorization"]},
-        {"X-User-Id": str(user_id + 1), "Authorization": signed.headers["Authorization"]},
-    ):
-        assert client.get(path, headers=headers, auth=None).status_code == 401
+    assert client.get(path, headers={}, auth=None).status_code == 401
+    assert (
+        client.get(path, headers={"Authorization": signature}, auth=None).status_code
+        == 401
+    )
+    assert (
+        client.get(
+            path, headers={"X-Timestamp": timestamp, "X-Nonce": nonce}, auth=None
+        ).status_code
+        == 401
+    )
+    for authorization in ("Bearer not-hex", "Bearer " + "0" * 32):
+        assert (
+            client.get(
+                path,
+                headers={
+                    "Authorization": authorization,
+                    "X-Timestamp": timestamp,
+                    "X-Nonce": nonce,
+                },
+                auth=None,
+            ).status_code
+            == 401
+        )
+    assert (
+        client.get(
+            path,
+            headers={
+                "Authorization": signature,
+                "X-Timestamp": "abc",
+                "X-Nonce": nonce,
+            },
+            auth=None,
+        ).status_code
+        == 401
+    )
+    assert (
+        client.get(
+            path,
+            headers={
+                "Authorization": signature,
+                "X-Timestamp": timestamp,
+                "X-Nonce": "x" * 129,
+            },
+            auth=None,
+        ).status_code
+        == 401
+    )
+
+    old_timestamp = str(int(time.time() * 1000) - 400_000)
+    old_nonce = str(uuid.uuid4())
+    old_signature = request_signature(
+        "GET", path, b"", b"", old_timestamp, old_nonce, client.auth.api_key
+    )
+    expired = client.get(
+        path,
+        headers={
+            "Authorization": f"Bearer {old_signature}",
+            "X-Timestamp": old_timestamp,
+            "X-Nonce": old_nonce,
+        },
+        auth=None,
+    )
+    assert expired.status_code == 401
+    assert expired.json()["detail"] == "Запрос просрочен или некорректен"
 
     assert client.get(path, headers=signed.headers, auth=None).status_code == 200
+    replay = client.get(path, headers=signed.headers, auth=None)
+    assert replay.status_code == 401
+    assert replay.json()["detail"] == "Повторный запрос"
 
-    assert client.get(
-        f"{path}?page_size=1", headers=signed.headers, auth=None
-    ).status_code == 401
+    signed_query = next(
+        client.auth.auth_flow(client.build_request("GET", f"{path}?page_size=1"))
+    )
+    assert client.get(path, headers=signed_query.headers, auth=None).status_code == 401
+    assert (
+        client.get(
+            f"{path}?page_size=1", headers=signed_query.headers, auth=None
+        ).status_code
+        == 200
+    )
 
-
-    signed_body = next(client.auth.auth_flow(client.build_request(
-        "POST", path, json={"name": "A"},
-    )))
-    headers = {
-        "X-User-Id": signed_body.headers["X-User-Id"],
-        "Authorization": signed_body.headers["Authorization"],
-    }
-    assert client.post(path, headers=headers, auth=None, json={"name": "B"}).status_code == 401
+    signed_body = next(
+        client.auth.auth_flow(client.build_request("POST", path, json={"name": "A"}))
+    )
+    assert (
+        client.post(
+            path, headers=signed_body.headers, auth=None, json={"name": "B"}
+        ).status_code
+        == 401
+    )
     assert client.send(signed_body, auth=None).status_code == 201
 
 
@@ -492,8 +575,7 @@ def test_protected_endpoints_require_authorization(project):
         ("DELETE", "/api/v1/solutions/1", None),
         ("GET", "/api/v1/history", None),
         ("DELETE", "/api/v1/history", None),
-        ("POST", "/api/v1/auth/logout", None),
-        ("PATCH", "/api/v1/users/me/password", {"current_password": "a", "new_password": "b"}),
+        ("PATCH", "/api/auth/password", {"old_password": "a", "new_password": "b"}),
     ]
     for method, url, body in requests:
         response = client.request(method, url, json=body, auth=None)

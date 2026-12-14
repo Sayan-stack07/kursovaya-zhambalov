@@ -1,9 +1,13 @@
 import argparse
 import getpass
+import json as jsonlib
+import re
+import time
+import uuid
 import warnings
 from contextlib import closing, suppress
 from dataclasses import dataclass
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time as day_time, timezone
 from pathlib import Path
 
 import httpx
@@ -12,6 +16,7 @@ from .signing import request_signature
 
 DEFAULT_SERVER = "http://127.0.0.1:8000"
 API = "/api/v1"
+AUTH_API = "/api"
 PAGE_SIZE = 20
 NETWORK_ERROR = (
     "Не удалось связаться с сервером. Проверьте, что он запущен, и адрес в --server."
@@ -19,7 +24,6 @@ NETWORK_ERROR = (
 HISTORY_ACTIONS = {
     "register": "Регистрация",
     "login": "Вход",
-    "logout": "Выход",
     "change_password": "Смена пароля",
     "create_vertex": "Добавление вершины",
     "update_vertex": "Изменение вершины",
@@ -48,8 +52,7 @@ class MenuError(Exception):
 
 @dataclass(frozen=True)
 class Session:
-    user_id: int
-    token: str
+    api_key: str
 
 
 def read_line(prompt, reader=None):
@@ -211,35 +214,51 @@ class TspCLI:
         except (EOFError, KeyboardInterrupt):
             print()
         finally:
-            if self.session is not None:
-                try:
-                    self.logout()
-                except MenuError as error:
-                    print(error)
-                except (httpx.RequestError, KeyboardInterrupt):
-                    print("Не удалось завершить сессию на сервере.")
-                finally:
-                    self.session = None
+            self.session = None
         print("Работа завершена.")
 
     def request(
-        self, method, path, *, params=None, json=None, protected=True, stream=False
+        self,
+        method,
+        path,
+        *,
+        api=API,
+        params=None,
+        json=None,
+        protected=True,
+        stream=False,
     ):
+        body = b""
+        headers = {}
+        if json is not None:
+            body = jsonlib.dumps(
+                json, ensure_ascii=False, separators=(",", ":")
+            ).encode("utf-8")
+            headers["Content-Type"] = "application/json; charset=utf-8"
         request = self.client.build_request(
-            method, f"{API}{path}", params=params, json=json
+            method,
+            f"{api}{path}",
+            params=params,
+            content=body if json is not None else None,
+            headers=headers,
         )
         if protected:
             if self.session is None:
                 raise MenuError("Сначала войдите в аккаунт.")
+            timestamp = str(int(time.time() * 1000))
+            nonce = str(uuid.uuid4())
             signature = request_signature(
                 request.method,
                 request.url.path,
                 request.url.query,
                 request.content,
-                self.session.token,
+                timestamp,
+                nonce,
+                self.session.api_key,
             )
-            request.headers["Authorization"] = signature.hex()
-            request.headers["X-User-Id"] = str(self.session.user_id)
+            request.headers["Authorization"] = f"Bearer {signature}"
+            request.headers["X-Timestamp"] = timestamp
+            request.headers["X-Nonce"] = nonce
 
         response = self.client.send(
             request, auth=None, stream=stream, follow_redirects=False
@@ -269,19 +288,14 @@ class TspCLI:
         response = self.request(
             "POST",
             "/auth/register",
+            api=AUTH_API,
             protected=False,
             json={"username": username, "password": password},
         )
         data = json_object(response)
-        token = data.get("token")
-        if (
-            not isinstance(data.get("id"), int)
-            or not isinstance(token, str)
-            or not token
-        ):
-            raise MenuError("Сервер не вернул данные сессии.")
-        self.session = Session(data["id"], token)
-        print(f"Аккаунт {username} создан, вы вошли в систему.")
+        if not isinstance(data.get("id"), int):
+            raise MenuError("Сервер вернул неожиданный ответ.")
+        print(data.get("message") or "Регистрация прошла успешно")
 
     def login(self):
         username = read_line("Имя пользователя > ").strip()
@@ -289,32 +303,33 @@ class TspCLI:
         response = self.request(
             "POST",
             "/auth/login",
+            api=AUTH_API,
             protected=False,
             json={"username": username, "password": password},
         )
         data = json_object(response)
-        user_id, token = data.get("userId"), data.get("token")
-        if not isinstance(user_id, int) or not isinstance(token, str) or not token:
-            raise MenuError("Сервер не вернул данные сессии.")
-        self.session = Session(user_id, token)
-        print(f"Вы вошли как {username}.")
+        api_key = data.get("api_key")
+        if not isinstance(api_key, str) or not re.fullmatch(r"[0-9a-f]{64}", api_key):
+            raise MenuError("Сервер не вернул ключ доступа.")
+        self.session = Session(api_key)
+        print(data.get("message") or "Успешная авторизация")
 
     def logout(self):
-        self.request("POST", "/auth/logout")
         self.session = None
         print("Вы вышли из аккаунта.")
 
     def change_password(self):
         current = read_password("Текущий пароль > ")
         new = read_new_password("Новый пароль > ")
-        self.request(
+        response = self.request(
             "PATCH",
-            "/users/me/password",
-            json={"current_password": current, "new_password": new},
+            "/auth/password",
+            api=AUTH_API,
+            json={"old_password": current, "new_password": new},
         )
-
+        data = json_object(response)
         self.session = None
-        print("Пароль изменён. Войдите заново с новым паролем.")
+        print(data.get("message") or "Пароль изменён, авторизуйтесь заново")
 
 
 
@@ -602,7 +617,7 @@ class TspCLI:
 
         cutoff = datetime.now(timezone.utc)
         if before:
-            cutoff = min(cutoff, datetime.combine(before, time.min, timezone.utc))
+            cutoff = min(cutoff, datetime.combine(before, day_time.min, timezone.utc))
         params = {"before": cutoff.isoformat()}
         if action:
             params["action"] = action
@@ -627,7 +642,7 @@ class TspCLI:
         params = {}
         if before:
             params["before"] = datetime.combine(
-                before, time.min, timezone.utc
+                before, day_time.min, timezone.utc
             ).isoformat()
             print(f"Будут удалены записи вашей истории до начала {before} по UTC.")
         else:

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -13,21 +15,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
 
-from argon2 import PasswordHasher
-from argon2.exceptions import InvalidHashError, VerificationError
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from . import plotting, solver
 from .report import build_report
-from .signing import SIGNED_BODY_METHODS, request_signature
+from .signing import request_signature
 
-USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9_]{3,32}$")
-SIGNATURE_PATTERN = re.compile(r"[0-9a-fA-F]{64}")
-USER_ID_PATTERN = re.compile(r"[0-9]{1,19}")
+SIGNATURE_PATTERN = re.compile(r"[0-9a-f]{32}")
 VERTEX_NAME_MAX = 64
-password_hasher = PasswordHasher()
 
 CLIENT_IP: ContextVar[str | None] = ContextVar("client_ip", default=None)
 
@@ -77,13 +74,8 @@ class Credentials(BaseModel):
     password: str
 
 
-class LoginResponse(BaseModel):
-    token: str
-    user_id: int = Field(serialization_alias="userId")
-
-
 class PasswordChange(BaseModel):
-    current_password: str
+    old_password: str
     new_password: str
 
 
@@ -112,17 +104,16 @@ class DistanceBulk(BaseModel):
 
 
 def check_password_format(password):
-    if not 8 <= len(password) <= 128:
-        raise HTTPException(422, "Пароль должен содержать от 8 до 128 символов")
+    if len(password) < 4:
+        raise HTTPException(400, "Пароль должен быть не короче 4 символов")
+
+
+def hash_password(password):
+    return hashlib.sha256(password.encode("utf-8")).hexdigest()
 
 
 def verify_password(password, stored_hash):
-    if len(password) > 128:
-        return False
-    try:
-        return password_hasher.verify(stored_hash, password)
-    except (InvalidHashError, VerificationError):
-        return False
+    return hmac.compare_digest(hash_password(password), stored_hash)
 
 
 def check_vertex_name(name):
@@ -173,7 +164,7 @@ def create_app(database_path=None, *, auth_limit=10, auth_window=60.0):
                 password_hash TEXT NOT NULL,
                 created_at TEXT NOT NULL,
                 is_active INTEGER NOT NULL DEFAULT 1,
-                session_token TEXT
+                api_key TEXT
             );
             CREATE TABLE IF NOT EXISTS vertices (
                 id INTEGER PRIMARY KEY,
@@ -221,6 +212,9 @@ def create_app(database_path=None, *, auth_limit=10, auth_window=60.0):
             CREATE INDEX IF NOT EXISTS solution_owner_date
                 ON solutions(owner_id, created_at);
             """)
+        columns = {row["name"] for row in connection.execute("PRAGMA table_info(users)")}
+        if "api_key" not in columns:
+            connection.execute("ALTER TABLE users ADD COLUMN api_key TEXT")
 
     app = FastAPI(
         title="Задача коммивояжёра — метод ветвей и границ",
@@ -239,44 +233,61 @@ def create_app(database_path=None, *, auth_limit=10, auth_window=60.0):
         finally:
             connection.close()
 
+    nonce_lock = Lock()
+    used_nonces: dict[tuple[int, str], float] = {}
+
     async def require_session(
         request: Request,
         authorization: str = Header(default=""),
-        x_user_id: str = Header(default=""),
+        x_timestamp: str = Header(default="", alias="X-Timestamp"),
+        x_nonce: str = Header(default="", alias="X-Nonce"),
         connection: sqlite3.Connection = Depends(get_db),
     ) -> sqlite3.Row:
-        signature = authorization.strip()
-        user_header = x_user_id.strip()
-        if not SIGNATURE_PATTERN.fullmatch(signature) or not USER_ID_PATTERN.fullmatch(
-            user_header
+        if (
+            not authorization.startswith("Bearer ")
+            or not x_timestamp
+            or not x_nonce
         ):
-            raise HTTPException(401, "Требуется авторизация")
-        user_id = int(user_header)
-        if not 1 <= user_id <= 2**63 - 1:
-            raise HTTPException(401, "Требуется авторизация")
-
-        user = connection.execute(
-            "SELECT id, username, session_token FROM users WHERE id = ? AND is_active = 1",
-            (user_id,),
-        ).fetchone()
-        if user is None or not user["session_token"]:
-            raise HTTPException(401, "Требуется авторизация")
-
-        body = await request.body() if request.method in SIGNED_BODY_METHODS else b""
-        expected = request_signature(
-            request.method,
-            request.scope["path"],
-            request.scope["query_string"],
-            body,
-            user["session_token"],
-        )
+            raise HTTPException(401, "Нет подписи, времени или nonce")
+        signature = authorization[7:]
+        if not SIGNATURE_PATTERN.fullmatch(signature):
+            raise HTTPException(401, "Некорректная подпись")
         try:
-            provided = bytes.fromhex(signature)
-        except ValueError:
-            raise HTTPException(401, "Требуется авторизация") from None
-        if not secrets.compare_digest(provided, expected):
-            raise HTTPException(401, "Требуется авторизация")
-        return user
+            timestamp = int(x_timestamp) / 1000
+        except (ValueError, OverflowError):
+            raise HTTPException(401, "Некорректное время") from None
+        now = time.time()
+        if abs(now - timestamp) > 300 or len(x_nonce) > 128:
+            raise HTTPException(401, "Запрос просрочен или некорректен")
+        try:
+            body = (await request.body()).decode("utf-8")
+        except UnicodeDecodeError:
+            raise HTTPException(400, "Тело запроса должно быть в UTF-8") from None
+        users = connection.execute(
+            """SELECT id, username, api_key FROM users
+               WHERE is_active = 1 AND api_key IS NOT NULL"""
+        ).fetchall()
+        for user in users:
+            expected = request_signature(
+                request.method,
+                request.scope["path"],
+                request.scope["query_string"],
+                body,
+                x_timestamp,
+                x_nonce,
+                user["api_key"],
+            )
+            if hmac.compare_digest(expected, signature):
+                with nonce_lock:
+                    for key, expires in list(used_nonces.items()):
+                        if expires < now:
+                            del used_nonces[key]
+                    key = (user["id"], x_nonce)
+                    if key in used_nonces:
+                        raise HTTPException(401, "Повторный запрос")
+                    used_nonces[key] = timestamp + 300
+                return user
+        raise HTTPException(401, "Подпись недействительна")
 
     async def require_user(user: sqlite3.Row = Depends(require_session)) -> int:
         return user["id"]
@@ -400,31 +411,34 @@ def create_app(database_path=None, *, auth_limit=10, auth_window=60.0):
 
 
 
-    @app.post("/api/v1/auth/register", status_code=201)
+    @app.post("/api/auth/register", status_code=201)
     def register(
         credentials: Credentials,
         request: Request,
         connection: sqlite3.Connection = Depends(get_db),
     ):
         limit_auth(request, "register")
-        if not USERNAME_PATTERN.fullmatch(credentials.username):
-            raise HTTPException(422, "Имя: 3–32 латинские буквы, цифры или _")
+        if not credentials.username.strip():
+            raise HTTPException(400, "Логин не должен быть пустым")
         check_password_format(credentials.password)
-        password_hash = password_hasher.hash(credentials.password)
-        token = secrets.token_hex(32).upper()
+        password_hash = hash_password(credentials.password)
         try:
             with transaction(connection):
                 user_id = connection.execute(
-                    """INSERT INTO users (username, password_hash, created_at, session_token)
-                       VALUES (?, ?, ?, ?)""",
-                    (credentials.username, password_hash, utc_now(), token),
+                    """INSERT INTO users (username, password_hash, created_at, api_key)
+                       VALUES (?, ?, ?, NULL)""",
+                    (credentials.username, password_hash, utc_now()),
                 ).lastrowid
                 log_action(connection, user_id, "register", "user", user_id)
         except sqlite3.IntegrityError:
-            raise HTTPException(409, "Имя пользователя уже занято") from None
-        return {"id": user_id, "username": credentials.username, "token": token}
+            raise HTTPException(409, "Пользователь уже существует") from None
+        return {
+            "id": user_id,
+            "username": credentials.username,
+            "message": "Регистрация прошла успешно",
+        }
 
-    @app.post("/api/v1/auth/login", response_model=LoginResponse)
+    @app.post("/api/auth/login")
     def login(
         credentials: Credentials,
         request: Request,
@@ -443,37 +457,25 @@ def create_app(database_path=None, *, auth_limit=10, auth_window=60.0):
                     log_action(
                         connection, user["id"], "login", "user", result="rejected"
                     )
-            raise HTTPException(401, "Неверное имя пользователя или пароль")
+            raise HTTPException(401, "Неверный логин или пароль")
 
-        token = secrets.token_hex(32).upper()
+        api_key = secrets.token_hex(32)
         with transaction(connection):
             updated = connection.execute(
-                """UPDATE users SET session_token = ?
+                """UPDATE users SET api_key = ?
                    WHERE id = ? AND password_hash = ? AND is_active = 1""",
-                (token, user["id"], user["password_hash"]),
+                (api_key, user["id"], user["password_hash"]),
             )
             if updated.rowcount != 1:
-                raise HTTPException(401, "Неверное имя пользователя или пароль")
+                raise HTTPException(401, "Неверный логин или пароль")
             log_action(connection, user["id"], "login", "user")
-        return LoginResponse(token=token, user_id=user["id"])
+        return {
+            "message": "Успешная авторизация",
+            "api_key": api_key,
+            "signature_algorithm": "MD5",
+        }
 
-    @app.post("/api/v1/auth/logout", status_code=204)
-    def logout(
-        session: sqlite3.Row = Depends(require_session),
-        connection: sqlite3.Connection = Depends(get_db),
-    ):
-        with transaction(connection):
-            updated = connection.execute(
-                """UPDATE users SET session_token = NULL
-                   WHERE id = ? AND session_token = ? AND is_active = 1""",
-                (session["id"], session["session_token"]),
-            )
-            if updated.rowcount != 1:
-                raise HTTPException(401, "Требуется авторизация")
-            log_action(connection, session["id"], "logout", "user")
-        return Response(status_code=204)
-
-    @app.patch("/api/v1/users/me/password", status_code=204)
+    @app.patch("/api/auth/password")
     def change_password(
         change: PasswordChange,
         session: sqlite3.Row = Depends(require_session),
@@ -486,25 +488,27 @@ def create_app(database_path=None, *, auth_limit=10, auth_window=60.0):
         if user is None:
             raise HTTPException(401, "Требуется авторизация")
         old_hash = user["password_hash"]
-        if not verify_password(change.current_password, old_hash):
+        if not verify_password(change.old_password, old_hash):
             with transaction(connection):
                 log_action(
                     connection, user_id, "change_password", "user", result="rejected"
                 )
-            raise HTTPException(400, "Неверный текущий пароль")
-        check_password_format(change.new_password)
-        password_hash = password_hasher.hash(change.new_password)
+            raise HTTPException(400, "Старый пароль неверный")
+        if len(change.new_password) < 4:
+            raise HTTPException(400, "Новый пароль должен быть не короче 4 символов")
+        if change.old_password == change.new_password:
+            raise HTTPException(400, "Новый пароль совпадает со старым")
+        password_hash = hash_password(change.new_password)
         with transaction(connection):
-
             updated = connection.execute(
-                """UPDATE users SET password_hash = ?, session_token = NULL
-                   WHERE id = ? AND password_hash = ? AND session_token = ? AND is_active = 1""",
-                (password_hash, user_id, old_hash, session["session_token"]),
+                """UPDATE users SET password_hash = ?, api_key = NULL
+                   WHERE id = ? AND password_hash = ? AND api_key = ? AND is_active = 1""",
+                (password_hash, user_id, old_hash, session["api_key"]),
             )
             if updated.rowcount != 1:
                 raise HTTPException(401, "Требуется авторизация")
             log_action(connection, user_id, "change_password", "user", user_id)
-        return Response(status_code=204)
+        return {"message": "Пароль изменён, авторизуйтесь заново"}
 
 
 

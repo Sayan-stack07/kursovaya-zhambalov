@@ -333,8 +333,13 @@ def md(body, beg="(", end=")"):
 def formula_signature():
     body = (
         mr("S = ", plain=True)
-        + msub(mr("HMAC", plain=True), mr("K"))
-        + md(mr("SHA-256", plain=True) + md(mr("M ‖ P ‖ Q ‖ B", plain=True)))
+        + mr("MD5", plain=True)
+        + md(
+            mr("JSON", plain=True)
+            + md(mr("M, P, Q, B, T, N", plain=True), "[", "]")
+            + mr(" + ", plain=True)
+            + mr("K")
+        )
     )
     return omath(body)
 
